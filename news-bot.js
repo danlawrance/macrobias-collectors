@@ -49,10 +49,16 @@ const SOURCES = [
   { source: 'Bank of Canada',    url: 'https://www.bankofcanada.ca/content_type/press-releases/feed/' },
   { source: 'RBA (Australia)',   url: 'https://www.rba.gov.au/rss/rss-cb-media-releases.xml' },
   { source: 'Bank of Japan',     url: 'https://www.boj.or.jp/en/rss/whatsnew.xml' },
+  { source: 'RBNZ (NZ)',         url: 'https://www.rbnz.govt.nz/rss/news' },
+  { source: 'SNB (Switzerland)', url: 'https://www.snb.ch/public/en/rss/news' },
+  // Google News search-as-feed: aggregates every indexed outlet — guarantees quiet-currency coverage
+  { source: 'NZD news',          url: 'https://news.google.com/rss/search?q=%22New%20Zealand%20dollar%22%20OR%20RBNZ%20OR%20NZDUSD&hl=en-GB&gl=GB&ceid=GB:en' },
+  { source: 'CHF news',          url: 'https://news.google.com/rss/search?q=%22Swiss%20franc%22%20OR%20SNB%20OR%20USDCHF&hl=en-GB&gl=GB&ceid=GB:en' },
 ];
 
 const parser = new Parser({ timeout: 15000 });
-const anthropic = new Anthropic({ apiKey: ANTHROPIC_API_KEY });
+const anthropic = new Anthropic({ apiKey: ANTHROPIC_API_KEY, timeout: 30000, maxRetries: 2 });
+const MAX_NEW_PER_PASS = Number(process.env.MAX_NEW_PER_PASS || 120); // bound time & cost per pass
 
 // ---------- helpers ----------
 const readJson = async (p, fallback) => {
@@ -95,7 +101,7 @@ Rules:
 
 async function classify(item) {
   const msg = await anthropic.messages.create({
-    model: 'claude-haiku-4-5-20251001', // cheap/fast rewrites (swap to 'claude-sonnet-4-6' for higher quality at ~12x cost)
+    model: 'claude-haiku-4-5-20251001', // cheap/fast rewrites (swap to 'claude-sonnet-4-6' for higher quality at higher cost)
     max_tokens: 400,
     messages: [{ role: 'user', content: CLASSIFY_PROMPT(item) }],
   });
@@ -122,6 +128,7 @@ async function runOnce() {
   for (const src of SOURCES) {
     try {
       const f = await parser.parseURL(src.url);
+      console.log(`fetched ${Math.min(f.items.length, 25)} from ${src.source}`);
       for (const it of f.items.slice(0, 25)) {
         raw.push({
           source: src.source,
@@ -136,15 +143,47 @@ async function runOnce() {
     }
   }
 
+  // 1b. Marketaux news API (optional — runs only if MARKETAUX_API_TOKEN is set).
+  // Free tier: ~100 requests/day, 3 articles per request. 3 queries/pass x 24 hourly passes = 72/day.
+  const MARKETAUX_TOKEN = process.env.MARKETAUX_API_TOKEN || '';
+  if (MARKETAUX_TOKEN) {
+    const queries = ['forex', 'central bank interest rates', 'Swiss franc New Zealand dollar'];
+    for (const q of queries) {
+      try {
+        const u = 'https://api.marketaux.com/v1/news/all?language=en&search=' + encodeURIComponent(q) + '&api_token=' + MARKETAUX_TOKEN;
+        const res = await fetch(u, { signal: AbortSignal.timeout(15000) });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const j = await res.json();
+        const items = (j && j.data) || [];
+        console.log(`fetched ${items.length} from Marketaux (${q})`);
+        for (const it of items) {
+          raw.push({
+            source: 'Marketaux/' + (it.source || 'news'),
+            title: it.title,
+            summary: (it.description || it.snippet || '').slice(0, 500),
+            link: it.url,
+            isoDate: it.published_at || new Date().toISOString(),
+          });
+        }
+      } catch (e) { console.warn('source failed: Marketaux(' + q + ')', e.message); }
+    }
+  }
+
   // 2. dedupe + classify new items
+  console.log(`collected ${raw.length} items; classifying new ones (cap ${MAX_NEW_PER_PASS})...`);
   const fresh = [];
+  let attempted = 0;
   for (const item of raw) {
     const id = idFor(item.source, item.link, item.title);
     if (seen[id]) continue;
+    if (attempted >= MAX_NEW_PER_PASS) break;
     seen[id] = true;
+    attempted++;
+    if (attempted % 10 === 0) console.log(`...classified ${attempted} so far (${fresh.length} kept)`);
     const tag = await classify(item);
     if (!tag) continue;
-    if (PUBLISH_MODE === 'auto' && IMPACT_RANK[tag.impact] < IMPACT_RANK[MIN_AUTO_IMPACT]) continue;
+    const quietCcy = tag.ccy === 'NZD' || tag.ccy === 'CHF'; // sparse-coverage currencies keep Low-impact items
+    if (PUBLISH_MODE === 'auto' && !quietCcy && IMPACT_RANK[tag.impact] < IMPACT_RANK[MIN_AUTO_IMPACT]) continue;
     fresh.push({
       id,
       ccy: tag.ccy,
