@@ -37,22 +37,21 @@ const QUEUE_PATH = './pending-queue.json';
 
 // Free RSS sources — add/remove freely. More sources = more stories.
 const SOURCES = [
-  // Central-bank & official feeds — reliable from a cloud server (they don't block).
+  // General markets / forex
+  { source: 'Investing.com',     url: 'https://www.investing.com/rss/news_1.rss' },
+  { source: 'Investing.com FX',  url: 'https://www.investing.com/rss/news_25.rss' },
+  { source: 'MarketWatch',       url: 'https://feeds.marketwatch.com/marketwatch/topstories/' },
+  { source: 'CNBC Finance',      url: 'https://www.cnbc.com/id/100003114/device/rss/rss.html' },
+  { source: 'ForexLive',         url: 'https://www.forexlive.com/feed/news/' },
+  // Central banks / official
   { source: 'Federal Reserve',   url: 'https://www.federalreserve.gov/feeds/press_all.xml' },
   { source: 'Bank of England',   url: 'https://www.bankofengland.co.uk/rss/news' },
   { source: 'Bank of Canada',    url: 'https://www.bankofcanada.ca/content_type/press-releases/feed/' },
-  { source: 'ECB',               url: 'https://www.ecb.europa.eu/rss/press.html' },
-  { source: 'FRED',              url: 'https://fredblog.stlouisfed.org/feed' },
-  // Commercial forex/macro news — higher volume, but may block a datacentre IP (403).
-  { source: 'Investing.com',     url: 'https://www.investing.com/rss/news_1.rss' },
-  // Removed: Reuters (dead/404), FXStreet & DailyFX (block bots/403).
-  // For reliable high-volume commercial news from a server, a news API beats scraping RSS.
+  { source: 'RBA (Australia)',   url: 'https://www.rba.gov.au/rss/rss-cb-media-releases.xml' },
+  { source: 'Bank of Japan',     url: 'https://www.boj.or.jp/en/rss/whatsnew.xml' },
 ];
 
-const parser = new Parser({
-  timeout: 15000,
-  headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' },
-});
+const parser = new Parser({ timeout: 15000 });
 const anthropic = new Anthropic({ apiKey: ANTHROPIC_API_KEY });
 
 // ---------- helpers ----------
@@ -96,7 +95,7 @@ Rules:
 
 async function classify(item) {
   const msg = await anthropic.messages.create({
-    model: 'claude-sonnet-4-6', // higher-quality rewrites (swap back to 'claude-3-5-haiku-latest' for cheaper/faster)
+    model: 'claude-3-5-haiku-latest', // cheap/fast rewrites (swap to 'claude-sonnet-4-6' for higher quality at ~12x cost)
     max_tokens: 400,
     messages: [{ role: 'user', content: CLASSIFY_PROMPT(item) }],
   });
