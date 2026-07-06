@@ -95,7 +95,7 @@ Rules:
 
 async function classify(item) {
   const msg = await anthropic.messages.create({
-    model: 'claude-3-5-haiku-latest', // cheap/fast rewrites (swap to 'claude-sonnet-4-6' for higher quality at ~12x cost)
+    model: 'claude-haiku-4-5-20251001', // cheap/fast rewrites (swap to 'claude-sonnet-4-6' for higher quality at ~12x cost)
     max_tokens: 400,
     messages: [{ role: 'user', content: CLASSIFY_PROMPT(item) }],
   });
