@@ -100,7 +100,7 @@ let anDay = "", anCount = 0;
 const anIp = new Map();
 
 function handleAnalyze(req, res) {
-  const cors = { "access-control-allow-origin": ALLOW_ORIGIN, "content-type": "application/json" };
+  const cors = { "access-control-allow-origin": process.env.FEED_ALLOW_ORIGIN || "*", "content-type": "application/json" };
   const today = new Date().toISOString().slice(0, 10);
   if (today !== anDay) { anDay = today; anCount = 0; anIp.clear(); }
   const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim();
