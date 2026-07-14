@@ -24,15 +24,20 @@ const CCYS = ["USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD"];
 // Update `rate` on each central bank's decision day, and `lean` to match the
 // guidance (1 hawkish/hiking, 0 on-hold, -1 dovish/cutting). Seeded from the
 // sample file — VERIFY these against current policy before you rely on them.
+// Verified 2026-07-14 from central-bank sources. Update after each CB meeting.
+// USD: Fed 3.50-3.75 held, dot plot leans hike | EUR: ECB hiked Jun to 2.25, ~70% Sept hike priced
+// GBP: BoE held 3.75 (7-2, two for hike) | JPY: BoJ hiked Jun to 1.00 (31yr high), more signalled
+// AUD: RBA 4.35 after 3 hikes in 2026, tightening bias | CAD: BoC 2.25, 6th straight hold
+// CHF: SNB 0.00 held | NZD: RBNZ hiked Jul 8 to 2.50, "further increases likely"
 const RATES = {
-  USD: { rate: 4.5, lean: 1 },
-  EUR: { rate: 2.75, lean: -1 },
-  GBP: { rate: 4.25, lean: 0 },
-  JPY: { rate: 0.5, lean: 1 },
-  AUD: { rate: 3.85, lean: 0 },
-  CAD: { rate: 2.75, lean: 0 },
-  CHF: { rate: 0.25, lean: -1 },
-  NZD: { rate: 3.25, lean: 0 },
+  USD: { rate: 3.75, lean: 1 },
+  EUR: { rate: 2.25, lean: 1 },
+  GBP: { rate: 3.75, lean: 0 },
+  JPY: { rate: 1.0, lean: 1 },
+  AUD: { rate: 4.35, lean: 1 },
+  CAD: { rate: 2.25, lean: 0 },
+  CHF: { rate: 0.0, lean: 0 },
+  NZD: { rate: 2.5, lean: 1 },
 };
 
 // ── 2. Yields: FRED 10Y per currency ──────────────────────────────────────
@@ -144,9 +149,45 @@ async function fetchRegime() {
   return vix < 20 ? 1 : -1;
 }
 
+// ── 5b. Live policy rates from the BIS daily dataset (free, no key) ────────
+// Falls back per-currency to the hand table on any failure, so a BIS outage
+// or format change can never break the feed — it just logs the fallback.
+const BIS_AREA = { USD: "US", EUR: "XM", GBP: "GB", JPY: "JP", AUD: "AU", CAD: "CA", CHF: "CH", NZD: "NZ" };
+
+function digLastNumber(node) {
+  // Defensively pull the last numeric observation out of an SDMX-JSON payload.
+  if (node == null) return null;
+  if (typeof node === "number" && isFinite(node)) return node;
+  if (Array.isArray(node)) { for (let i = node.length - 1; i >= 0; i--) { const v = digLastNumber(node[i]); if (v != null) return v; } return null; }
+  if (typeof node === "object") { let last = null; for (const k of Object.keys(node)) { const v = digLastNumber(node[k]); if (v != null) last = v; } return last; }
+  const n = Number(node); return isFinite(n) ? n : null;
+}
+
+async function fetchPolicyRates() {
+  const live = {};
+  for (const [ccy, area] of Object.entries(BIS_AREA)) {
+    try {
+      const url = `https://stats.bis.org/api/v1/data/WS_CBPOL_D/D.${area}/all?lastNObservations=1&detail=dataonly&format=sdmx-json`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { accept: "application/json" } });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const j = await res.json();
+      const sets = j && (j.data ? j.data.dataSets : j.dataSets);
+      const v = digLastNumber(sets && sets[0] && sets[0].series);
+      if (v != null && v >= 0 && v <= 25) live[ccy] = v;
+      else throw new Error("no usable observation");
+    } catch (e) {
+      console.warn(`[bias] BIS rate for ${ccy} unavailable (${e.message}) — using fallback table`);
+    }
+  }
+  const got = Object.keys(live);
+  console.log(`[bias] live policy rates: ${got.length ? got.join(",") : "none"}${got.length < 8 ? " · fallback for the rest" : ""}`);
+  return live;
+}
+
 async function runOnce() {
   const currencies = {};
-  for (const c of CCYS) currencies[c] = { ...RATES[c] }; // rate + lean
+  const liveRates = await fetchPolicyRates();
+  for (const c of CCYS) currencies[c] = { rate: liveRates[c] ?? RATES[c].rate, lean: RATES[c].lean }; // rate auto (BIS), lean hand-set
 
   // yields
   if (FRED_API_KEY) {

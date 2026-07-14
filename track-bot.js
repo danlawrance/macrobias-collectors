@@ -65,7 +65,10 @@ async function main() {
         const cur  = rates[pair];
         if (!then || !cur || cur === then) continue;
         const hit = rec.bias === "Bullish" ? cur > then : cur < then;
-        results.push({ pair, bias: rec.bias, score: rec.score, then, now: cur, hit });
+        const pipSize = pair.slice(3) === "JPY" ? 0.01 : 0.0001;
+        const move = Math.round((cur - then) / pipSize);              // raw move in pips
+        const pips = rec.bias === "Bullish" ? move : -move;           // pips in the call's direction
+        results.push({ pair, bias: rec.bias, score: rec.score, then, now: cur, hit, movePips: move, pips });
       }
       snap.evaluated = true;
       snap.evaluatedAt = new Date(now).toISOString();
@@ -93,16 +96,18 @@ async function main() {
   // 3) Build accuracy.json from all evaluated snapshots
   const history = [];
   const perPair = {};
-  let calls = 0, hits = 0;
+  let calls = 0, hits = 0, totPips = 0;
   for (const snap of log.snapshots) {
     if (!snap.evaluated || !snap.results) continue;
     const h = snap.results.filter(r => r.hit).length;
+    const wkPips = snap.results.reduce((a, r) => a + (r.pips || 0), 0);
     history.push({ date: snap.date, evaluatedAt: snap.evaluatedAt, calls: snap.results.length, hits: h,
-                   rate: snap.results.length ? +(100 * h / snap.results.length).toFixed(1) : null });
+                   rate: snap.results.length ? +(100 * h / snap.results.length).toFixed(1) : null,
+                   pips: wkPips });
     for (const r of snap.results) {
-      const pp = (perPair[r.pair] ||= { calls: 0, hits: 0 });
-      pp.calls++; if (r.hit) pp.hits++;
-      calls++; if (r.hit) hits++;
+      const pp = (perPair[r.pair] ||= { calls: 0, hits: 0, pips: 0 });
+      pp.calls++; if (r.hit) pp.hits++; pp.pips += (r.pips || 0);
+      calls++; if (r.hit) hits++; totPips += (r.pips || 0);
     }
   }
   for (const p of Object.keys(perPair)) {
@@ -120,7 +125,7 @@ async function main() {
     weeksEvaluated: history.length,
     pendingSnapshots: pending,
     nextEvaluation: nextEval,
-    overall: { calls, hits, rate: calls ? +(100 * hits / calls).toFixed(1) : null },
+    overall: { calls, hits, rate: calls ? +(100 * hits / calls).toFixed(1) : null, pips: totPips },
     perPair, history,
   });
   console.log(`[track] wrote accuracy.json — ${history.length} week(s) evaluated, ${pending} pending`);
